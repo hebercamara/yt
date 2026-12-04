@@ -63,10 +63,12 @@ jobs:
         run: Compress-Archive -Path dist\YT -DestinationPath YT-windows.zip
 
       - name: Teste da janela como o usuário (zip baixado pelo navegador)
+        timeout-minutes: 10
         run: |
           # Descompacta e marca os arquivos como "baixados da internet", como o
           # Windows faz quando o zip vem do navegador e é aberto pelo Explorer.
-          Expand-Archive YT-windows.zip -DestinationPath motw-test
+          New-Item -ItemType Directory motw-test | Out-Null
+          tar -xf YT-windows.zip -C motw-test
           $files = Get-ChildItem motw-test -Recurse -Include *.dll, *.exe, *.pyd
           foreach ($f in $files) { Set-Content -Path $f.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
           Write-Host "Arquivos marcados: $($files.Count)"
@@ -74,11 +76,16 @@ jobs:
 
           function Test-App([string]$label) {
             if (Test-Path $log) { Remove-Item $log }
-            $p = Start-Process motw-test\YT\YT.exe -PassThru
+            # Abre sem passar pelo Explorer: com o .exe marcado, o Explorer mostraria
+            # o aviso "Deseja executar?" e o teste ficaria esperando um clique.
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = (Resolve-Path motw-test\YT\YT.exe).Path
+            $psi.UseShellExecute = $false
+            $p = [System.Diagnostics.Process]::Start($psi)
             Start-Sleep -Seconds 20
             $alive = -not $p.HasExited
             if ($alive) { Stop-Process -Id $p.Id -Force }
-            Get-Process | Where-Object { $_.Path -like "*motw-test*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+            Get-Process YT, msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
             Write-Host "===== $label (aberto após 20 s: $alive) ====="
             Write-Host $text

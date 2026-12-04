@@ -15,15 +15,19 @@ from pathlib import Path
 
 
 def _setup_logging():
-    """Num app sem console, stdout/stderr são None e qualquer print quebraria.
-    Manda tudo para um arquivo de log."""
-    if sys.stdout is not None and sys.stderr is not None:
+    """No app empacotado, tudo (prints, erros, requisições) vai para
+    %LOCALAPPDATA%\\YT\\app.log. Sem isso, num app sem console stdout/stderr
+    são None e qualquer print quebraria."""
+    if not getattr(sys, "frozen", False) and sys.stdout is not None and sys.stderr is not None:
         return
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "YT"
     base.mkdir(parents=True, exist_ok=True)
-    log = open(base / "app.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
-    sys.stdout = sys.stdout or log
-    sys.stderr = sys.stderr or log
+    path = base / "app.log"
+    if path.exists() and path.stat().st_size > 1_000_000:
+        path.unlink()  # não deixa o log crescer sem limite
+    log = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    sys.stdout = sys.stderr = log
+    print(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====", flush=True)
 
 
 _setup_logging()
