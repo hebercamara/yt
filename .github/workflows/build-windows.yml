@@ -1,0 +1,114 @@
+# Monta o app portátil para Windows (YT-windows.zip) e publica como release.
+#
+# - A cada push no branch principal (mudanças no app) e manualmente: build + release.
+# - Toda segunda-feira: build com o yt-dlp mais recente; só publica se o yt-dlp
+#   mudou desde a última release (o app avisa o usuário e se atualiza sozinho).
+name: Build Windows
+
+on:
+  push:
+    branches: [ccr-9b93f3b2-yufku2]
+    paths-ignore: ["**.md", "functions/.env.example", "firebase.json"]
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências (yt-dlp mais recente)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pywebview pyinstaller
+          pip install --upgrade "yt-dlp[default]"
+          $ytdlp = python -c "import yt_dlp.version as v; print(v.__version__)"
+          "YTDLP=$ytdlp" >> $env:GITHUB_ENV
+          Write-Host "yt-dlp $ytdlp"
+
+      - name: Definir versão
+        run: |
+          $version = "{0}.{1}" -f (Get-Date -Format "yyyy.MM.dd"), $env:GITHUB_RUN_NUMBER
+          "VERSION=$version" >> $env:GITHUB_ENV
+          Set-Content -Encoding utf8 version.py "`"`"`"Versão do app (gerada pelo build).`"`"`"`n`nVERSION = `"$version`"`n"
+          Get-Content version.py
+
+      - name: Empacotar com PyInstaller
+        run: pyinstaller YT.spec --noconfirm
+
+      - name: Autoteste do pacote
+        run: |
+          $p = Start-Process dist\YT\YT.exe -ArgumentList "--selftest", "$pwd\selftest.json" -Wait -PassThru
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { throw "Autoteste falhou (código $($p.ExitCode))" }
+
+      - name: Teste da janela (abre e continua aberta)
+        run: |
+          $p = Start-Process dist\YT\YT.exe -PassThru
+          Start-Sleep -Seconds 15
+          $alive = -not $p.HasExited
+          $log = Join-Path $env:LOCALAPPDATA "YT\app.log"
+          if (Test-Path $log) { Get-Content $log -Tail 40 }
+          if ($alive) { Stop-Process -Id $p.Id -Force } else { throw "O app fechou sozinho (código $($p.ExitCode))" }
+
+      - name: Compactar
+        run: Compress-Archive -Path dist\YT -DestinationPath YT-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YT-windows-${{ env.VERSION }}
+          path: YT-windows.zip
+          retention-days: 14
+
+      - name: Decidir se publica
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $publish = "true"
+          if ("${{ github.event_name }}" -eq "schedule") {
+            $last = gh release view --json body -q .body 2>$null
+            if ($last -and $last.Contains("yt-dlp $env:YTDLP")) { $publish = "false" }
+          }
+          "publish=$publish" >> $env:GITHUB_OUTPUT
+          Write-Host "Publicar: $publish"
+          $global:LASTEXITCODE = 0  # "gh release view" falha quando ainda não há releases
+
+      - name: Publicar release
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          App portátil para Windows 10/11. Baixe **YT-windows.zip**, descompacte e abra ``YT\YT.exe``.
+
+          - yt-dlp $env:YTDLP
+          - Commit: ${{ github.sha }}
+          "@
+          gh release create "v$env:VERSION" YT-windows.zip --title "YT $env:VERSION" --notes $notes --target ${{ github.sha }}
+
+      - name: Manter só as 8 releases mais recentes
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName -q ".[].tagName" | Select-Object -Skip 8 | ForEach-Object {
+            gh release delete $_ --yes --cleanup-tag
+          }

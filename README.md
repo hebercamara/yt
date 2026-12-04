@@ -1,11 +1,24 @@
 # yt
 
-Ferramentas para extrair informações do YouTube. Por enquanto, uma página simples que, a partir do link de um vídeo, mostra:
+Ferramentas para extrair informações do YouTube. Uma página (ou app para Windows) que, a partir do link de um vídeo ou playlist, mostra:
 
 - **Informações**: título, canal, descrição, visualizações, duração, data de publicação (e curtidas, se usar a API oficial).
 - **Transcrição** (legendas), com ou sem tempos, para copiar ou baixar em `.txt`.
-- **Áudio** em MP3, M4A ou WAV: o vídeo inteiro ou só um trecho, para fazer cortes (só rodando localmente).
-- **Playlists**: baixa o áudio de vários vídeos de uma vez para uma pasta (só rodando localmente).
+- **Downloads de áudio** (MP3, M4A, WAV) **ou vídeo** (MP4 até 1080p ou qualidade máxima): o vídeo inteiro ou só um trecho, para fazer cortes.
+- **Playlists**: baixa vários vídeos de uma vez.
+
+Downloads só funcionam no app ou rodando localmente, e vão para **`Downloads\YouTube`**.
+
+## App para Windows (portátil)
+
+Na página de [Releases](../../releases/latest), baixe **`YT-windows.zip`**, descompacte onde quiser e abra **`YT\YT.exe`**. Não precisa instalar nada (só Windows 10/11).
+
+- Na primeira vez, o Windows pode mostrar "O Windows protegeu o computador": clique em **Mais informações → Executar assim mesmo** (o app não tem assinatura digital paga).
+- Quando sai versão nova, o app mostra um aviso com **Atualizar agora**: ele baixa a versão nova, fecha e abre de novo sozinho.
+- Uma versão nova é gerada a cada mudança no código e toda segunda-feira, se houver yt-dlp novo (é o yt-dlp que precisa acompanhar as mudanças do YouTube).
+- Log de erros: `%LOCALAPPDATA%\YT\app.log`.
+
+O app é montado pelo GitHub Actions (`.github/workflows/build-windows.yml`) com PyInstaller (`YT.spec`). Para gerar localmente no Windows: `pip install -r requirements.txt pywebview pyinstaller` e `pyinstaller YT.spec`; o resultado fica em `dist\YT`.
 
 ## Estrutura
 
@@ -13,9 +26,13 @@ Ferramentas para extrair informações do YouTube. Por enquanto, uma página sim
 public/index.html      a página (estática)
 functions/main.py      API HTTP (Flask) — vira a Cloud Function "api" no Firebase
 functions/yt_service.py  lógica de acesso ao YouTube
-app.py                 servidor local (serve public/ + a API + download de áudio)
-audio_service.py       download de áudio com yt-dlp (só local)
-playlist_service.py    listagem de playlists e fila de downloads (só local)
+app.py                 servidor local (página + API + downloads)
+desktop.py             app de desktop (janela nativa + autoteste do pacote)
+media_service.py       download de áudio/vídeo com yt-dlp (só local)
+jobs.py                fila de downloads em segundo plano (só local)
+playlist_service.py    listagem de playlists (só local)
+updater.py             atualização do app pelas releases do GitHub
+YT.spec                receita do PyInstaller
 firebase.json          configuração do Firebase Hosting + Functions
 ```
 
@@ -34,14 +51,16 @@ Abra http://localhost:5000.
 
 Depois de atualizar o código (`git pull`), rode `pip install -r requirements.txt` de novo, porque pode haver dependências novas.
 
-## Áudio e cortes
+## Áudio, vídeo e cortes
 
-Depois de buscar um vídeo, aparece o painel **Baixar áudio**:
+Depois de buscar um vídeo, aparece o painel **Baixar áudio ou vídeo**:
 
-- Deixe **início** e **fim** vazios para baixar o áudio inteiro.
+- Escolha o formato: MP3, M4A, WAV, ou vídeo MP4 (até 1080p, 720p, 480p, 360p ou qualidade máxima). Os MP4 até 1080p vêm em H.264, que abre em qualquer editor; a "qualidade máxima" (até 4K) costuma vir em VP9/AV1.
+- Deixe **início** e **fim** vazios para baixar inteiro.
 - Para um corte, digite os tempos (`1:23`, `1:02:03`, `83` ou `1:23.5`) ou passe o mouse sobre uma linha da transcrição e clique em **início** / **fim**. As linhas do trecho ficam destacadas.
 - Só o trecho escolhido é baixado (não o vídeo inteiro), então mesmo cortes de vídeos longos saem rápido.
 - **WAV** é sem compressão (arquivo grande, bom para editar); **MP3**/**M4A** a 192 kbps.
+- Os arquivos vão para `Downloads\YouTube` (nunca sobrescreve: se já existir, vira `nome (2).mp3`). Dá para baixar vários ao mesmo tempo e acompanhar o progresso.
 
 Usa o [yt-dlp](https://github.com/yt-dlp/yt-dlp). O ffmpeg e o Deno (que o yt-dlp usa para o YouTube) vêm como pacotes Python, então não é preciso instalar nada à parte.
 
@@ -55,7 +74,7 @@ pip install -U "yt-dlp[default]"
 
 Cole o link de uma playlist (qualquer link com `list=`). Aparece a lista de vídeos:
 
-- Marque quais quer baixar, escolha o formato e clique em **Baixar áudios**.
+- Marque quais quer baixar, escolha o formato (áudio ou vídeo) e clique em **Baixar**.
 - Os arquivos vão para **`Downloads/YouTube/<nome da playlist>/`**, numerados na ordem da playlist (`01 - Título [id].mp3`). Para usar outra pasta base, defina a variável de ambiente `AUDIO_DIR`.
 - Os downloads são feitos um por vez, com progresso por vídeo. Se um falhar (vídeo privado, com restrição de idade etc.), os outros continuam; passe o mouse sobre "erro" para ver o motivo.
 - Baixar a mesma playlist de novo **pula** o que já está na pasta, então dá para retomar depois de cancelar ou fechar o programa.

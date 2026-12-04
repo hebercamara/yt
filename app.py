@@ -39,6 +39,11 @@ def index():
     return send_from_directory(PUBLIC, "index.html")
 
 
+@app.get("/favicon.png")
+def favicon():
+    return send_from_directory(PUBLIC, "favicon.png")
+
+
 @app.get("/api/app-info")
 def app_info():
     import yt_dlp.version
@@ -153,6 +158,33 @@ def open_downloads():
     except Exception as exc:
         return jsonify(error=f"Não consegui abrir a pasta: {exc}"), 500
     return jsonify(ok=True)
+
+
+# --- Atualização do app -------------------------------------------------------
+
+
+@app.get("/api/update/check")
+def update_check():
+    import updater
+
+    return jsonify(updater.check())
+
+
+@app.post("/api/update/apply")
+def update_apply():
+    import updater
+
+    try:
+        return jsonify(updater.start_apply())
+    except updater.UpdateError as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.get("/api/update/status")
+def update_status():
+    import updater
+
+    return jsonify(updater.state)
 
 
 if __name__ == "__main__":

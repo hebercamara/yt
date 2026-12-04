@@ -5,3 +5,5 @@ functions/venv/
 functions/.env
 .firebase/
 firebase-debug.log
+build/
+dist/

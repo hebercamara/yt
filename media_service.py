@@ -7,6 +7,7 @@ precisa ser instalado à parte (nem no Windows).
 
 import os
 import re
+import sys
 
 import yt_dlp
 from yt_dlp.utils import download_range_func
@@ -70,6 +71,12 @@ def _ffmpeg_path() -> str | None:
 
 
 def _js_runtimes() -> dict | None:
+    # No app empacotado, o deno fica em <app>/_internal/bin/ (o pacote `deno`
+    # também procura ali, mas deixamos explícito).
+    if bundle := getattr(sys, "_MEIPASS", None):
+        exe = os.path.join(bundle, "bin", "deno.exe" if os.name == "nt" else "deno")
+        if os.path.isfile(exe):
+            return {"deno": {"path": exe}}
     try:
         import deno
 

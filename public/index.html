@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="favicon.png">
   <title>Vídeo do YouTube: informações e transcrição</title>
   <style>
     :root {
@@ -242,11 +243,28 @@
     .dl-item .st.err { color: var(--error-text); white-space: normal; }
     .dl-item .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 2px; }
 
+    .update-bar {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      margin: -24px 0 24px; padding: 10px 14px; border-radius: 10px;
+      background: color-mix(in srgb, var(--accent) 10%, var(--card));
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+      font-size: .92rem;
+    }
+    .update-bar span { flex: 1; }
+    .update-bar button { padding: 6px 14px; font-size: .9rem; }
+    .foot { margin-top: 40px; color: var(--muted); font-size: .8rem; }
+    .foot button.link { font-size: .8rem; }
+
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
 <main>
+  <div id="updateBar" class="update-bar" hidden>
+    <span id="updateText"></span>
+    <button id="updateGo" type="button">Atualizar agora</button>
+  </div>
+
   <h1>Vídeo do YouTube</h1>
   <p class="sub">Cole o link de um vídeo ou de uma playlist para ver as informações, extrair a transcrição e baixar o áudio ou o vídeo.</p>
 
@@ -311,6 +329,11 @@
     </div>
     <div id="text" class="text"></div>
   </section>
+  <footer id="foot" class="foot" hidden>
+    <span id="appVersion"></span> ·
+    <button id="checkUpdate" type="button" class="link">Verificar atualizações</button>
+    <span id="updateMsg"></span>
+  </footer>
 </main>
 
 <script>
@@ -916,6 +939,73 @@
       : `${finishedCount} de ${total} prontos${parts.length ? ` (${parts.join(", ")})` : ""}…`;
     $("plSummary").hidden = false;
   }
+
+  // ---------- Versão e atualização ----------
+
+  let appInfo = null;
+
+  async function initApp() {
+    try {
+      const res = await fetch("/api/app-info");
+      if (!res.ok) return; // versão hospedada: sem rodapé
+      appInfo = await res.json();
+    } catch { return; }
+    $("appVersion").textContent = `Versão ${appInfo.version} · yt-dlp ${appInfo.yt_dlp}`;
+    $("foot").hidden = false;
+    if (appInfo.frozen) checkUpdate(true);
+  }
+
+  async function checkUpdate(silent = false) {
+    $("updateMsg").textContent = silent ? "" : " Verificando…";
+    let info;
+    try {
+      info = await (await fetch("/api/update/check")).json();
+    } catch {
+      info = { error: "Não consegui verificar atualizações." };
+    }
+    if (info.error) {
+      if (!silent) $("updateMsg").textContent = ` ${info.error}`;
+      return;
+    }
+    if (!info.update_available) {
+      $("updateMsg").textContent = silent ? "" : info.current === "dev"
+        ? ` Rodando pelo código-fonte: atualize com git pull (última versão do app: ${info.latest || "—"}).`
+        : " Você está na versão mais recente.";
+      return;
+    }
+    $("updateMsg").textContent = "";
+    $("updateText").textContent = `Nova versão disponível: ${info.latest} (você tem a ${info.current}).`;
+    $("updateGo").hidden = !info.can_apply;
+    $("updateBar").hidden = false;
+  }
+
+  async function applyUpdate() {
+    $("updateGo").disabled = true;
+    try {
+      await postJSON("/api/update/apply", {});
+    } catch (err) {
+      $("updateText").textContent = err.message;
+      $("updateGo").disabled = false;
+      return;
+    }
+    const timer = setInterval(async () => {
+      let st;
+      try { st = await (await fetch("/api/update/status")).json(); } catch { return; } // app fechando
+      if (st.status === "downloading") {
+        $("updateText").textContent = `Baixando atualização… ${Math.round(st.progress * 100)}%`;
+      } else if (st.status === "installing") {
+        $("updateText").textContent = "Instalando… o app vai fechar e abrir de novo sozinho.";
+      } else if (st.status === "error") {
+        clearInterval(timer);
+        $("updateText").textContent = st.error;
+        $("updateGo").disabled = false;
+      }
+    }, 500);
+  }
+
+  $("checkUpdate").addEventListener("click", () => checkUpdate(false));
+  $("updateGo").addEventListener("click", applyUpdate);
+  initApp();
 
   $("form").addEventListener("submit", (e) => { e.preventDefault(); load(); });
   $("lang").addEventListener("change", async (e) => {
