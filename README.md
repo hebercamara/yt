@@ -5,6 +5,7 @@ Ferramentas para extrair informações do YouTube. Por enquanto, uma página sim
 - **Informações**: título, canal, descrição, visualizações, duração, data de publicação (e curtidas, se usar a API oficial).
 - **Transcrição** (legendas), com ou sem tempos, para copiar ou baixar em `.txt`.
 - **Áudio** em MP3, M4A ou WAV: o vídeo inteiro ou só um trecho, para fazer cortes (só rodando localmente).
+- **Playlists**: baixa o áudio de vários vídeos de uma vez para uma pasta (só rodando localmente).
 
 ## Estrutura
 
@@ -14,6 +15,7 @@ functions/main.py      API HTTP (Flask) — vira a Cloud Function "api" no Fireb
 functions/yt_service.py  lógica de acesso ao YouTube
 app.py                 servidor local (serve public/ + a API + download de áudio)
 audio_service.py       download de áudio com yt-dlp (só local)
+playlist_service.py    listagem de playlists e fila de downloads (só local)
 firebase.json          configuração do Firebase Hosting + Functions
 ```
 
@@ -48,6 +50,17 @@ Usa o [yt-dlp](https://github.com/yt-dlp/yt-dlp). O ffmpeg e o Deno (que o yt-dl
 ```bash
 pip install -U "yt-dlp[default]"
 ```
+
+## Playlists
+
+Cole o link de uma playlist (qualquer link com `list=`). Aparece a lista de vídeos:
+
+- Marque quais quer baixar, escolha o formato e clique em **Baixar áudios**.
+- Os arquivos vão para **`Downloads/YouTube/<nome da playlist>/`**, numerados na ordem da playlist (`01 - Título [id].mp3`). Para usar outra pasta base, defina a variável de ambiente `AUDIO_DIR`.
+- Os downloads são feitos um por vez, com progresso por vídeo. Se um falhar (vídeo privado, com restrição de idade etc.), os outros continuam; passe o mouse sobre "erro" para ver o motivo.
+- Baixar a mesma playlist de novo **pula** o que já está na pasta, então dá para retomar depois de cancelar ou fechar o programa.
+- Clique no título de um vídeo para abri-lo acima (informações, transcrição e cortes).
+- **Abrir pasta** abre a pasta no Explorador de Arquivos.
 
 Lembre de só publicar cortes de conteúdo que vocês têm direito de usar (próprio, licenciado ou com autorização do criador).
 

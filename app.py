@@ -27,6 +27,7 @@ from urllib.parse import quote  # noqa: E402
 from flask import Response, jsonify, request, send_from_directory  # noqa: E402
 
 import audio_service  # noqa: E402
+import playlist_service  # noqa: E402
 import yt_service  # noqa: E402
 from main import app  # noqa: E402
 
@@ -106,6 +107,60 @@ def audio():
         shutil.rmtree(workdir, ignore_errors=True)
         app.logger.exception("Erro inesperado ao baixar áudio")
         return jsonify(error="Erro inesperado ao baixar o áudio (veja o terminal)."), 500
+
+
+# --- Playlists ---------------------------------------------------------------
+
+
+@app.post("/api/playlist")
+def playlist():
+    data = request.get_json(silent=True) or {}
+    playlist_id = playlist_service.extract_playlist_id(data.get("url", ""))
+    if not playlist_id:
+        return jsonify(error="Não encontrei uma playlist nesse link (ele precisa ter “list=”)."), 400
+    try:
+        return jsonify(playlist_service.list_playlist(playlist_id))
+    except audio_service.AudioError as exc:
+        return jsonify(error=str(exc)), 502
+
+
+@app.post("/api/playlist/download")
+def playlist_download():
+    data = request.get_json(silent=True) or {}
+    try:
+        job = playlist_service.start_job(
+            data.get("items") or [], data.get("format") or "mp3", data.get("folder_name") or "playlist"
+        )
+    except audio_service.InvalidInput as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(job.to_dict())
+
+
+@app.get("/api/jobs/<job_id>")
+def job_status(job_id):
+    job = playlist_service.JOBS.get(job_id)
+    return jsonify(job.to_dict()) if job else (jsonify(error="Download não encontrado."), 404)
+
+
+@app.post("/api/jobs/<job_id>/cancel")
+def job_cancel(job_id):
+    job = playlist_service.JOBS.get(job_id)
+    if not job:
+        return jsonify(error="Download não encontrado."), 404
+    job.cancelled = True
+    return jsonify(job.to_dict())
+
+
+@app.post("/api/jobs/<job_id>/open-folder")
+def job_open_folder(job_id):
+    job = playlist_service.JOBS.get(job_id)
+    if not job:
+        return jsonify(error="Download não encontrado."), 404
+    try:
+        playlist_service.open_folder(job.folder)
+    except Exception as exc:
+        return jsonify(error=f"Não consegui abrir a pasta: {exc}"), 500
+    return jsonify(ok=True)
 
 
 if __name__ == "__main__":

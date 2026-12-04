@@ -177,20 +177,79 @@
     .status { margin: 8px 0 0; font-size: .9rem; }
     .status.err { color: var(--error-text); }
 
+    .pl-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 4px; }
+    .pl-head h3 { margin: 0; }
+    .pl-meta { color: var(--muted); font-size: .9rem; margin: 0 0 12px; }
+    .pl-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+    .pl-controls select { padding: 7px 10px; }
+    .pl-controls button { padding: 8px 14px; font-size: .95rem; }
+    .pl-folder { font-size: .85rem; color: var(--muted); margin: 0 0 10px; overflow-wrap: anywhere; }
+    .pl-folder code { color: var(--text); }
+    .pl-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 420px;
+      overflow-y: auto;
+      border-top: 1px solid var(--border);
+    }
+    .pl-item {
+      display: grid;
+      grid-template-columns: auto 2.5em 1fr auto 9em;
+      gap: 10px;
+      align-items: center;
+      padding: 7px 4px;
+      border-bottom: 1px solid var(--border);
+      font-size: .92rem;
+    }
+    .pl-item .idx, .pl-item .dur { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85rem; }
+    .pl-item .idx { text-align: right; }
+    .pl-item .t {
+      background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-weight: 400;
+      text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .pl-item .t:hover { background: none; text-decoration: underline; }
+    .pl-item.unavailable .t { color: var(--muted); text-decoration: line-through; cursor: default; }
+    .pl-item .st { font-size: .82rem; color: var(--muted); text-align: right; }
+    .pl-item .st.ok { color: #2e7d32; }
+    .pl-item .st.err { color: var(--error-text); cursor: help; }
+    .bar { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; margin-top: 3px; }
+    .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+    .pl-summary { margin: 10px 0 0; font-size: .9rem; }
+
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
 <main>
   <h1>Vídeo do YouTube</h1>
-  <p class="sub">Cole o link (ou o ID) de um vídeo para ver as informações, extrair a transcrição e baixar o áudio.</p>
+  <p class="sub">Cole o link de um vídeo ou de uma playlist para ver as informações, extrair a transcrição e baixar o áudio.</p>
 
   <form id="form">
-    <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required autofocus>
+    <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=...  ou  https://www.youtube.com/playlist?list=..." autocomplete="off" required autofocus>
     <button id="submit" type="submit">Buscar</button>
   </form>
 
   <div id="error" class="error" hidden></div>
+
+  <section id="pl" class="panel" hidden>
+    <div class="pl-head"><h3 id="plTitle"></h3></div>
+    <p id="plMeta" class="pl-meta"></p>
+    <div class="pl-controls">
+      <label class="toggle"><input id="plAll" type="checkbox" checked> Todos</label>
+      <select id="plFmt" title="Formato do áudio">
+        <option value="mp3">MP3</option>
+        <option value="m4a">M4A</option>
+        <option value="wav">WAV (sem compressão)</option>
+      </select>
+      <button id="plGo" type="button">Baixar áudios</button>
+      <button id="plCancel" type="button" class="secondary" hidden>Cancelar</button>
+      <button id="plOpen" type="button" class="secondary" hidden>Abrir pasta</button>
+    </div>
+    <p class="pl-folder">Salvar em: <code id="plFolder"></code></p>
+    <ul id="plList" class="pl-list"></ul>
+    <p id="plSummary" class="pl-summary" hidden></p>
+  </section>
 
   <section id="info" class="info" hidden>
     <a id="thumbLink" target="_blank" rel="noopener"><img id="thumb" alt=""></a>
@@ -478,6 +537,20 @@
     $("result").hidden = false;
   }
 
+  function videoIdFrom(text) {
+    text = text.trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
+    const m = text.match(/(?:v=|\/v\/|youtu\.be\/|\/(?:embed|shorts|live)\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
+  }
+
+  function playlistIdFrom(text) {
+    text = text.trim();
+    if (/^(PL|OL|UU|FL|LL|RD)[A-Za-z0-9_-]{8,}$/.test(text)) return text;
+    const m = text.match(/[?&]list=([A-Za-z0-9_-]{10,})/);
+    return m ? m[1] : null;
+  }
+
   async function load() {
     const url = $("url").value.trim();
     if (!url) return;
@@ -485,9 +558,31 @@
     $("submit").disabled = true;
     $("submit").textContent = "Buscando…";
     showErrors([]);
+
+    const hasList = playlistIdFrom(url) != null;
+    const hasVideo = videoIdFrom(url) != null;
+    const tasks = [];
+    if (hasList) tasks.push(loadPlaylist(url));
+    else if (!job || job.finished) $("pl").hidden = true;
+    if (hasVideo || !hasList) tasks.push(loadVideo(url));
+    else hideVideo();
+
+    const errors = (await Promise.all(tasks)).flat();
+    showErrors(errors);
+
+    $("submit").disabled = false;
+    $("submit").textContent = "Buscar";
+  }
+
+  function hideVideo() {
     $("info").hidden = true;
     $("result").hidden = true;
     $("audio").hidden = true;
+  }
+
+  // Carrega informações + transcrição de um vídeo. Devolve a lista de erros.
+  async function loadVideo(url) {
+    hideVideo();
     audioStatus("");
 
     const [info, tr] = await Promise.allSettled([
@@ -503,18 +598,225 @@
       updateRange();
     }
 
+    // Mesmo erro nos dois (ex.: link inválido): mostra uma vez só, sem prefixo.
+    if (info.status === "rejected" && tr.status === "rejected" && info.reason.message === tr.reason.message) {
+      return [info.reason.message];
+    }
     const errors = [];
     if (info.status === "rejected") errors.push(`Informações: ${info.reason.message}`);
     if (tr.status === "rejected") errors.push(`Transcrição: ${tr.reason.message}`);
-    // Mesmo erro nos dois (ex.: link inválido): mostra uma vez só, sem prefixo.
-    if (errors.length === 2 && info.reason.message === tr.reason.message) {
-      showErrors([info.reason.message]);
-    } else {
-      showErrors(errors);
+    return errors;
+  }
+
+  // ---------- Playlist ----------
+
+  let playlist = null; // resposta de /api/playlist
+  let job = null;      // download em andamento (estado vindo do servidor)
+  let pollTimer = null;
+
+  function fmtDuration(sec) {
+    if (!sec) return "";
+    const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+    return h ? `${h}h${String(m).padStart(2, "0")}` : `${m} min`;
+  }
+
+  async function loadPlaylist(url) {
+    if (job && !job.finished) {
+      return ["Playlist: espere o download atual terminar (ou cancele) antes de abrir outra playlist."];
+    }
+    $("pl").hidden = false;
+    $("plTitle").textContent = "Carregando playlist…";
+    $("plMeta").textContent = "";
+    $("plList").replaceChildren();
+    $("plSummary").hidden = true;
+    $("plOpen").hidden = true;
+    try {
+      playlist = await postJSON("/api/playlist", { url });
+    } catch (err) {
+      $("pl").hidden = true;
+      return [`Playlist: ${err.message}`];
+    }
+    job = null;
+    renderPlaylist();
+    return [];
+  }
+
+  function renderPlaylist() {
+    const entries = playlist.entries;
+    const total = entries.reduce((acc, e) => acc + (e.duration || 0), 0);
+    $("plTitle").textContent = playlist.title;
+    $("plMeta").textContent = [
+      playlist.channel,
+      `${entries.length} vídeos`,
+      total ? `${fmtDuration(total)} no total` : null,
+    ].filter(Boolean).join(" · ");
+    $("plFolder").textContent = playlist.folder;
+
+    const list = $("plList");
+    list.replaceChildren();
+    for (const e of entries) {
+      const li = document.createElement("li");
+      li.className = "pl-item" + (e.available ? "" : " unavailable");
+      li.dataset.id = e.id;
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = e.available;
+      cb.disabled = !e.available;
+      cb.addEventListener("change", updatePlaylistButton);
+
+      const idx = document.createElement("span");
+      idx.className = "idx";
+      idx.textContent = e.index;
+
+      const t = document.createElement("button");
+      t.type = "button";
+      t.className = "t";
+      t.textContent = e.title;
+      t.title = e.available ? "Abrir este vídeo (informações, transcrição e cortes)" : "Vídeo indisponível";
+      if (e.available) t.addEventListener("click", () => openFromPlaylist(e.id));
+
+      const dur = document.createElement("span");
+      dur.className = "dur";
+      dur.textContent = e.duration ? fmtTime(e.duration) : "";
+
+      const st = document.createElement("span");
+      st.className = "st";
+      st.textContent = e.available ? "" : "indisponível";
+
+      li.append(cb, idx, t, dur, st);
+      list.append(li);
+    }
+    updatePlaylistButton();
+    setPlaylistRunning(false);
+  }
+
+  function selectedEntries() {
+    const ids = new Set(
+      [...document.querySelectorAll("#plList .pl-item")]
+        .filter((li) => li.querySelector("input").checked)
+        .map((li) => li.dataset.id),
+    );
+    return playlist.entries.filter((e) => ids.has(e.id));
+  }
+
+  function updatePlaylistButton() {
+    const n = selectedEntries().length;
+    const available = playlist.entries.filter((e) => e.available).length;
+    $("plGo").textContent = n === 1 ? "Baixar 1 áudio" : `Baixar ${n} áudios`;
+    $("plGo").disabled = n === 0;
+    $("plAll").checked = n === available && n > 0;
+    $("plAll").indeterminate = n > 0 && n < available;
+  }
+
+  function setPlaylistRunning(running) {
+    $("plGo").hidden = running;
+    $("plCancel").hidden = !running;
+    $("plAll").disabled = running;
+    $("plFmt").disabled = running;
+    for (const cb of document.querySelectorAll("#plList input")) {
+      const entry = playlist.entries.find((e) => e.id === cb.closest("li").dataset.id);
+      cb.disabled = running || !entry.available;
+    }
+  }
+
+  async function openFromPlaylist(id) {
+    $("url").value = `https://www.youtube.com/watch?v=${id}`;
+    showErrors(await loadVideo(id));
+    $("info").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function startPlaylistDownload() {
+    const items = selectedEntries().map(({ id, title, index }) => ({ id, title, index }));
+    $("plSummary").textContent = "Iniciando…";
+    $("plSummary").hidden = false;
+    try {
+      job = await postJSON("/api/playlist/download", {
+        items,
+        format: $("plFmt").value,
+        folder_name: playlist.folder_name,
+      });
+    } catch (err) {
+      showErrors([`Playlist: ${err.message}`]);
+      return;
+    }
+    $("plFolder").textContent = job.folder;
+    $("plOpen").hidden = false;
+    setPlaylistRunning(true);
+    renderJob();
+    clearInterval(pollTimer);
+    pollTimer = setInterval(pollJob, 1000);
+  }
+
+  async function pollJob() {
+    try {
+      const res = await fetch(`/api/jobs/${job.id}`);
+      if (!res.ok) throw new Error();
+      job = await res.json();
+    } catch {
+      clearInterval(pollTimer);
+      $("plSummary").textContent = "Perdi a conexão com o servidor. Ele ainda está rodando (python app.py)?";
+      $("plSummary").hidden = false;
+      setPlaylistRunning(false);
+      return;
+    }
+    renderJob();
+    if (job.finished) {
+      clearInterval(pollTimer);
+      setPlaylistRunning(false);
+    }
+  }
+
+  const STATUS_TEXT = {
+    pending: "na fila",
+    done: "✓ baixado",
+    skipped: "✓ já existia",
+    cancelled: "cancelado",
+  };
+
+  function renderJob() {
+    const byId = new Map(job.items.map((it) => [it.id, it]));
+    for (const li of document.querySelectorAll("#plList .pl-item")) {
+      const it = byId.get(li.dataset.id);
+      const st = li.querySelector(".st");
+      if (!it) {
+        // Fora deste download: limpa o status de uma rodada anterior.
+        if (!li.classList.contains("unavailable")) { st.className = "st"; st.textContent = ""; st.title = ""; }
+        continue;
+      }
+      st.className = "st";
+      st.title = "";
+      if (it.status === "downloading") {
+        const pct = Math.round(it.progress * 100);
+        st.textContent = pct >= 100 ? "convertendo…" : `baixando ${pct}%`;
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        const fill = document.createElement("div");
+        fill.style.width = `${pct}%`;
+        bar.append(fill);
+        st.append(bar);
+      } else if (it.status === "error") {
+        st.textContent = "erro (passe o mouse)";
+        st.classList.add("err");
+        st.title = it.error;
+      } else {
+        st.textContent = STATUS_TEXT[it.status] || it.status;
+        if (it.status === "done" || it.status === "skipped") st.classList.add("ok");
+      }
     }
 
-    $("submit").disabled = false;
-    $("submit").textContent = "Buscar";
+    const c = job.counts;
+    const total = job.items.length;
+    const finishedCount = (c.done || 0) + (c.skipped || 0) + (c.error || 0) + (c.cancelled || 0);
+    const parts = [];
+    if (c.done) parts.push(`${c.done} baixado${c.done > 1 ? "s" : ""}`);
+    if (c.skipped) parts.push(`${c.skipped} já existia${c.skipped > 1 ? "m" : ""}`);
+    if (c.error) parts.push(`${c.error} com erro`);
+    if (c.cancelled) parts.push(`${c.cancelled} cancelado${c.cancelled > 1 ? "s" : ""}`);
+    $("plSummary").textContent = job.finished
+      ? `Concluído: ${parts.join(", ") || "nada a fazer"}.`
+      : `${finishedCount} de ${total} prontos${parts.length ? ` (${parts.join(", ")})` : ""}…`;
+    $("plSummary").hidden = false;
   }
 
   $("form").addEventListener("submit", (e) => { e.preventDefault(); load(); });
@@ -533,6 +835,25 @@
   $("aStart").addEventListener("input", updateRange);
   $("aEnd").addEventListener("input", updateRange);
   $("aGo").addEventListener("click", downloadAudio);
+  $("plGo").addEventListener("click", startPlaylistDownload);
+  $("plAll").addEventListener("change", (e) => {
+    for (const li of document.querySelectorAll("#plList .pl-item:not(.unavailable)")) {
+      li.querySelector("input").checked = e.target.checked;
+    }
+    updatePlaylistButton();
+  });
+  $("plCancel").addEventListener("click", async () => {
+    $("plCancel").disabled = true;
+    await fetch(`/api/jobs/${job.id}/cancel`, { method: "POST" }).catch(() => {});
+    $("plCancel").disabled = false;
+  });
+  $("plOpen").addEventListener("click", async () => {
+    try {
+      await postJSON(`/api/jobs/${job.id}/open-folder`, {});
+    } catch (err) {
+      showErrors([err.message]);
+    }
+  });
   $("aClear").addEventListener("click", () => { $("aStart").value = ""; $("aEnd").value = ""; updateRange(); });
 
   $("copy").addEventListener("click", async () => {

@@ -27,6 +27,10 @@ class InvalidInput(AudioError):
     """Parâmetros inválidos (formato, tempos)."""
 
 
+class Cancelled(AudioError):
+    """O download foi cancelado pelo usuário."""
+
+
 def parse_time(value) -> float | None:
     """Aceita segundos (90, "90", "90.5") ou "m:ss" / "h:mm:ss". Vazio -> None."""
     if value is None:
@@ -60,8 +64,20 @@ def _js_runtimes() -> dict | None:
         return None  # o yt-dlp procura deno/node no PATH
 
 
-def download_audio(url: str, workdir: str, fmt: str = "mp3", start=None, end=None) -> str:
-    """Baixa o áudio de `url` para `workdir` e devolve o caminho do arquivo final."""
+def download_audio(
+    url: str,
+    workdir: str,
+    fmt: str = "mp3",
+    start=None,
+    end=None,
+    on_progress=None,
+    is_cancelled=None,
+) -> str:
+    """Baixa o áudio de `url` para `workdir` e devolve o caminho do arquivo final.
+
+    on_progress(fração 0..1) é chamado durante o download, se informado.
+    is_cancelled() é consultado durante o download; se devolver True, aborta.
+    """
     if fmt not in FORMATS:
         raise InvalidInput(f"Formato não suportado: {fmt}.")
     start_s, end_s = parse_time(start), parse_time(end)
@@ -86,13 +102,27 @@ def download_audio(url: str, workdir: str, fmt: str = "mp3", start=None, end=Non
         opts["ffmpeg_location"] = ffmpeg
     if runtimes := _js_runtimes():
         opts["js_runtimes"] = runtimes
+
+    def hook(d):
+        if is_cancelled and is_cancelled():
+            raise Cancelled("Cancelado.")
+        if on_progress and d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            if total:
+                on_progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
+
+    opts["progress_hooks"] = [hook]
     if start_s is not None or end_s is not None:
         opts["download_ranges"] = download_range_func(None, [(start_s or 0, end_s or float("inf"))])
 
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([url])
+    except Cancelled:
+        raise
     except yt_dlp.utils.DownloadError as exc:
+        if is_cancelled and is_cancelled():
+            raise Cancelled("Cancelado.") from exc
         message = re.sub(r"^ERROR:\s*", "", str(exc))
         message = re.sub(r"\x1b\[[0-9;]*m", "", message)  # tira cores do terminal
         raise AudioError(f"Falha ao baixar o áudio: {message}") from exc
