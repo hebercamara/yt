@@ -1,3 +1,2 @@
-flask>=3.0
-youtube-transcript-api>=1.2
-requests>=2.31
+# Para rodar localmente (python app.py). As dependências do backend ficam em functions/.
+-r functions/requirements.txt

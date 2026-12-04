@@ -1,0 +1,4 @@
+firebase-functions>=0.4
+flask>=3.0
+youtube-transcript-api>=1.2
+requests>=2.31

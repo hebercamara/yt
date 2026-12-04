@@ -1,8 +1,21 @@
 # yt
 
-Ferramentas para extrair informações do YouTube. Por enquanto: uma página simples para pegar a **transcrição** (legendas) de um vídeo.
+Ferramentas para extrair informações do YouTube. Por enquanto, uma página simples que, a partir do link de um vídeo, mostra:
 
-## Como rodar
+- **Informações**: título, canal, descrição, visualizações, duração, data de publicação (e curtidas, se usar a API oficial).
+- **Transcrição** (legendas), com ou sem tempos, para copiar ou baixar em `.txt`.
+
+## Estrutura
+
+```
+public/index.html      a página (estática)
+functions/main.py      API HTTP (Flask) — vira a Cloud Function "api" no Firebase
+functions/yt_service.py  lógica de acesso ao YouTube
+app.py                 servidor local (serve public/ + a API)
+firebase.json          configuração do Firebase Hosting + Functions
+```
+
+## Rodar localmente
 
 Requer Python 3.10+.
 
@@ -13,23 +26,52 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Abra http://localhost:5000, cole o link do vídeo e clique em **Extrair**.
+Abra http://localhost:5000.
 
-## O que a página faz
+## Configuração (opcional)
 
-- Aceita vários formatos de link (`watch?v=`, `youtu.be/`, `shorts/`, `embed/`, `live/`) ou só o ID do vídeo.
-- Escolhe automaticamente a melhor legenda (manual em português → automática em português → inglês → a primeira disponível).
-- Permite trocar o idioma entre as legendas disponíveis no vídeo.
-- Mostra o texto com tempos (cada tempo é um link para aquele ponto do vídeo) ou como texto corrido.
-- Copiar e baixar como `.txt`.
+Copie `functions/.env.example` para `functions/.env` e preencha o que quiser:
+
+| Variável | Para quê |
+| --- | --- |
+| `YOUTUBE_API_KEY` | Usa a [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) para título/descrição/views (mais confiável e traz curtidas). Sem ela, os dados são lidos da página do vídeo. |
+| `YT_PROXY_URL` | Proxy HTTP(S) para acessar o YouTube, ex.: `http://user:senha@host:porta`. |
+| `WEBSHARE_PROXY_USERNAME` / `WEBSHARE_PROXY_PASSWORD` | Proxies residenciais da [Webshare](https://www.webshare.io/), recomendados pela biblioteca de transcrição. |
+
+O `functions/.env` não vai para o git, mas **é enviado** no deploy do Firebase.
+
+## Publicar no Firebase
+
+Precisa do plano **Blaze** (pago por uso; tem cota gratuita generosa) porque usa Cloud Functions.
+
+```bash
+npm install -g firebase-tools
+firebase login
+firebase use --add                 # escolha/crie o projeto
+
+cd functions
+python3.12 -m venv venv            # o nome "venv" é obrigatório para o Firebase
+source venv/bin/activate
+pip install -r requirements.txt
+cd ..
+
+firebase deploy
+```
+
+O Firebase Hosting serve `public/` e redireciona `/api/**` para a função `api`.
+
+### ⚠️ Bloqueio do YouTube em servidores na nuvem
+
+O YouTube costuma bloquear requisições vindas de IPs de nuvem (Google Cloud incluso). No Firebase:
+
+- **Informações do vídeo**: configure `YOUTUBE_API_KEY` — a API oficial não é bloqueada.
+- **Transcrição**: não existe API oficial para legendas de vídeos de terceiros, então provavelmente vai precisar de um proxy residencial (`WEBSHARE_PROXY_*` ou `YT_PROXY_URL`).
+
+Rodando no seu computador, nada disso é necessário.
 
 ## API
 
-`POST /api/transcript` com JSON `{"url": "<link ou id>", "lang": "pt"}` (`lang` é opcional).
+Ambas recebem `POST` com JSON `{"url": "<link ou id>"}`.
 
-Resposta: `video_id`, `language`, `language_code`, `is_generated`, `available` (legendas disponíveis) e `segments` (`start`, `duration`, `text`).
-
-## Observações
-
-- Só funciona para vídeos que têm legendas (manuais ou automáticas).
-- O YouTube costuma bloquear requisições vindas de servidores em nuvem (AWS, GCP, etc.). Rodando no seu computador funciona normalmente; para hospedar online, provavelmente será preciso um proxy.
+- `/api/video` → `video_id`, `title`, `channel`, `description`, `view_count`, `like_count`, `published_at`, `duration_seconds`, `thumbnail`, `source`.
+- `/api/transcript` (aceita também `"lang": "pt"`) → `video_id`, `language`, `language_code`, `is_generated`, `available`, `segments` (`start`, `duration`, `text`).

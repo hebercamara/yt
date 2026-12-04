@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Transcrição do YouTube</title>
+  <title>Vídeo do YouTube: informações e transcrição</title>
   <style>
     :root {
       --bg: #f6f6f4;
@@ -69,6 +69,37 @@
     }
     button.secondary:hover { background: var(--border); }
 
+    .info {
+      margin-top: 28px;
+      display: grid;
+      grid-template-columns: 240px 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 600px) { .info { grid-template-columns: 1fr; } }
+    .info img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; display: block; background: var(--border); }
+    .info h2 { font-size: 1.2rem; margin: 0 0 2px; line-height: 1.3; }
+    .channel { margin: 0 0 10px; color: var(--muted); }
+    .stats { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .stat {
+      font-size: .85rem;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      font-variant-numeric: tabular-nums;
+    }
+    .stat strong { font-weight: 600; }
+    details summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+    .desc {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: .92rem;
+      margin: 8px 0 0;
+      max-height: 300px;
+      overflow-y: auto;
+    }
+
     .error {
       margin-top: 20px;
       padding: 12px 14px;
@@ -118,15 +149,28 @@
 </head>
 <body>
 <main>
-  <h1>Transcrição do YouTube</h1>
-  <p class="sub">Cole o link (ou o ID) de um vídeo para extrair a transcrição.</p>
+  <h1>Vídeo do YouTube</h1>
+  <p class="sub">Cole o link (ou o ID) de um vídeo para ver as informações e extrair a transcrição.</p>
 
   <form id="form">
     <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required autofocus>
-    <button id="submit" type="submit">Extrair</button>
+    <button id="submit" type="submit">Buscar</button>
   </form>
 
   <div id="error" class="error" hidden></div>
+
+  <section id="info" class="info" hidden>
+    <a id="thumbLink" target="_blank" rel="noopener"><img id="thumb" alt=""></a>
+    <div class="info-body">
+      <h2 id="title"></h2>
+      <p id="channel" class="channel"></p>
+      <div id="stats" class="stats"></div>
+      <details id="descBox">
+        <summary>Descrição</summary>
+        <p id="desc" class="desc"></p>
+      </details>
+    </div>
+  </section>
 
   <section id="result" class="result" hidden>
     <div class="toolbar">
@@ -204,38 +248,110 @@
     }
   }
 
-  async function load(lang) {
+  const nf = new Intl.NumberFormat("pt-BR");
+
+  async function postJSON(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({ error: `Erro no servidor (${res.status}).` }));
+    if (!res.ok) throw new Error(data.error || "Erro desconhecido.");
+    return data;
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return null;
+    const d = new Date(iso.length === 10 ? iso + "T12:00:00" : iso);
+    return isNaN(d) ? null : d.toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" });
+  }
+
+  function stat(label, value) {
+    const el = document.createElement("span");
+    el.className = "stat";
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    el.append(strong, " " + label);
+    return el;
+  }
+
+  function renderInfo(info) {
+    const watchUrl = `https://www.youtube.com/watch?v=${info.video_id}`;
+    $("thumbLink").href = watchUrl;
+    $("thumb").src = info.thumbnail || `https://i.ytimg.com/vi/${info.video_id}/hqdefault.jpg`;
+    $("title").textContent = info.title || "(sem título)";
+    $("channel").textContent = info.channel || "";
+
+    const stats = [];
+    if (info.view_count != null) stats.push(stat("visualizações", nf.format(info.view_count)));
+    if (info.like_count != null) stats.push(stat("curtidas", nf.format(info.like_count)));
+    if (info.duration_seconds) stats.push(stat("de duração", fmtTime(info.duration_seconds)));
+    const date = fmtDate(info.published_at);
+    if (date) stats.push(stat("", date));
+    $("stats").replaceChildren(...stats);
+
+    $("desc").textContent = info.description || "(sem descrição)";
+    $("descBox").open = false;
+    $("info").hidden = false;
+  }
+
+  function showErrors(messages) {
+    const unique = [...new Set(messages.filter(Boolean))];
+    $("error").textContent = unique.join(" ");
+    $("error").hidden = unique.length === 0;
+  }
+
+  // Busca só a transcrição (usado ao trocar o idioma).
+  async function loadTranscript(url, lang) {
+    current = await postJSON("/api/transcript", { url, lang });
+    renderMeta();
+    render();
+    $("result").hidden = false;
+  }
+
+  async function load() {
     const url = $("url").value.trim();
     if (!url) return;
 
     $("submit").disabled = true;
-    $("submit").textContent = "Extraindo…";
-    $("error").hidden = true;
+    $("submit").textContent = "Buscando…";
+    showErrors([]);
+    $("info").hidden = true;
+    $("result").hidden = true;
 
-    try {
-      const res = await fetch("/api/transcript", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, lang }),
-      });
-      const data = await res.json().catch(() => ({ error: `Erro no servidor (${res.status}).` }));
-      if (!res.ok) throw new Error(data.error || "Erro desconhecido.");
-      current = data;
-      renderMeta();
-      render();
-      $("result").hidden = false;
-    } catch (err) {
-      $("error").textContent = err.message;
-      $("error").hidden = false;
-      if (!lang) $("result").hidden = true;
-    } finally {
-      $("submit").disabled = false;
-      $("submit").textContent = "Extrair";
+    const [info, tr] = await Promise.allSettled([
+      postJSON("/api/video", { url }),
+      loadTranscript(url),
+    ]);
+    if (info.status === "fulfilled") renderInfo(info.value);
+
+    const errors = [];
+    if (info.status === "rejected") errors.push(`Informações: ${info.reason.message}`);
+    if (tr.status === "rejected") errors.push(`Transcrição: ${tr.reason.message}`);
+    // Mesmo erro nos dois (ex.: link inválido): mostra uma vez só, sem prefixo.
+    if (errors.length === 2 && info.reason.message === tr.reason.message) {
+      showErrors([info.reason.message]);
+    } else {
+      showErrors(errors);
     }
+
+    $("submit").disabled = false;
+    $("submit").textContent = "Buscar";
   }
 
   $("form").addEventListener("submit", (e) => { e.preventDefault(); load(); });
-  $("lang").addEventListener("change", (e) => load(e.target.value));
+  $("lang").addEventListener("change", async (e) => {
+    $("lang").disabled = true;
+    try {
+      await loadTranscript(current.video_id, e.target.value);
+      showErrors([]);
+    } catch (err) {
+      showErrors([`Transcrição: ${err.message}`]);
+    } finally {
+      $("lang").disabled = false;
+    }
+  });
   $("showTs").addEventListener("change", render);
 
   $("copy").addEventListener("click", async () => {

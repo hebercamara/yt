@@ -1,3 +1,7 @@
 .venv/
 __pycache__/
 *.pyc
+functions/venv/
+functions/.env
+.firebase/
+firebase-debug.log
