@@ -170,7 +170,7 @@
     .panel h3 { margin: 0 0 12px; font-size: 1rem; }
     .audio-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
     .audio-row label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
-    .audio-row input { width: 8em; padding: 7px 10px; font-variant-numeric: tabular-nums; }
+    .audio-row input { flex: none; width: 8em; padding: 7px 10px; font-variant-numeric: tabular-nums; }
     .audio-row select { padding: 7px 10px; }
     .audio-row button { padding: 8px 14px; font-size: .95rem; }
     .hint { margin: 10px 0 0; font-size: .85rem; color: var(--muted); }
@@ -332,8 +332,8 @@
       hint = "O fim precisa ser depois do início.";
     } else {
       hint = end != null
-        ? `Corte de ${fmtTime(start || 0)} até ${fmtTime(end)} (${fmtTime(end - (start || 0))} de duração).`
-        : `Corte de ${fmtTime(start)} até o fim do vídeo.`;
+        ? `Corte de ${fmtPrecise(start || 0)} até ${fmtPrecise(end)} (${fmtPrecise(end - (start || 0))} de duração).`
+        : `Corte de ${fmtPrecise(start)} até o fim do vídeo.`;
     }
     $("aHint").textContent = hint;
 
