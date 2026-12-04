@@ -1,12 +1,15 @@
-"""Servidor local de desenvolvimento: serve a página de public/ e a API de functions/.
+"""Servidor local: serve a página de public/, a API de functions/ e os downloads
+de áudio/vídeo (que só funcionam localmente).
 
-    python app.py   ->   http://localhost:5000
+    python app.py      ->   http://localhost:5000   (no navegador)
+    python desktop.py  ->   mesma coisa, numa janela de aplicativo
 """
 
 import os
 import sys
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+FROZEN = getattr(sys, "frozen", False)  # rodando como app empacotado (PyInstaller)
+ROOT = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "functions"))
 
 # Carrega variáveis de functions/.env (ex.: YOUTUBE_API_KEY), se existir.
@@ -19,17 +22,14 @@ if os.path.exists(env_file):
                 key, value = line.split("=", 1)
                 os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
-import shutil  # noqa: E402
-import tempfile  # noqa: E402
-import unicodedata  # noqa: E402
-from urllib.parse import quote  # noqa: E402
+from flask import jsonify, request, send_from_directory  # noqa: E402
 
-from flask import Response, jsonify, request, send_from_directory  # noqa: E402
-
-import audio_service  # noqa: E402
+import jobs  # noqa: E402
+import media_service  # noqa: E402
 import playlist_service  # noqa: E402
 import yt_service  # noqa: E402
 from main import app  # noqa: E402
+from version import VERSION  # noqa: E402
 
 PUBLIC = os.path.join(ROOT, "public")
 
@@ -39,77 +39,41 @@ def index():
     return send_from_directory(PUBLIC, "index.html")
 
 
-def _fmt_time(seconds: float) -> str:
-    seconds = int(seconds)
-    h, m, s = seconds // 3600, seconds % 3600 // 60, seconds % 60
-    return f"{h}h{m:02d}m{s:02d}s" if h else f"{m}m{s:02d}s"
+@app.get("/api/app-info")
+def app_info():
+    import yt_dlp.version
 
-
-def _send_and_cleanup(path: str, download_name: str, workdir: str) -> Response:
-    """Envia o arquivo em partes e apaga a pasta temporária ao terminar
-    (ou se o navegador desistir no meio)."""
-
-    def stream():
-        try:
-            with open(path, "rb") as f:
-                while chunk := f.read(1024 * 1024):
-                    yield chunk
-        finally:
-            shutil.rmtree(workdir, ignore_errors=True)
-
-    ascii_name = unicodedata.normalize("NFKD", download_name).encode("ascii", "ignore").decode()
-    ascii_name = ascii_name.replace('"', "").replace("\\", "") or "audio"
-    return Response(
-        stream(),
-        mimetype="application/octet-stream",
-        headers={
-            "Content-Length": str(os.path.getsize(path)),
-            "Content-Disposition": (
-                f'attachment; filename="{ascii_name}"; '
-                f"filename*=UTF-8''{quote(download_name)}"
-            ),
-        },
+    return jsonify(
+        version=VERSION,
+        yt_dlp=yt_dlp.version.__version__,
+        frozen=FROZEN,
+        download_dir=str(jobs.default_download_dir()),
     )
 
 
-@app.post("/api/audio")
-def audio():
-    """Baixa o áudio (inteiro ou um trecho) e devolve o arquivo. Só local."""
+def _invalid(exc):
+    return jsonify(error=str(exc)), 400
+
+
+# --- Downloads (áudio ou vídeo) ------------------------------------------------
+
+
+@app.post("/api/download")
+def download():
+    """Baixa um vídeo (ou um trecho dele) para Downloads/YouTube, em segundo plano."""
     data = request.get_json(silent=True) or {}
     video_id = yt_service.extract_video_id(data.get("url", ""))
     if not video_id:
         return jsonify(error="Não reconheci esse link ou ID de vídeo do YouTube."), 400
-
-    fmt = data.get("format") or "mp3"
-    workdir = tempfile.mkdtemp(prefix="yt-audio-")
     try:
-        path = audio_service.download_audio(
-            f"https://www.youtube.com/watch?v={video_id}",
-            workdir,
-            fmt,
-            data.get("start"),
-            data.get("end"),
+        job = jobs.start_job(
+            [{"id": video_id, "title": data.get("title"), "start": data.get("start"), "end": data.get("end")}],
+            fmt=data.get("format") or "mp3",
+            quality=str(data.get("quality") or "1080"),
         )
-        name, ext = os.path.splitext(os.path.basename(path))
-        start = audio_service.parse_time(data.get("start"))
-        end = audio_service.parse_time(data.get("end"))
-        if start is not None or end is not None:
-            end_label = _fmt_time(end) if end is not None else "fim"
-            name += f" (corte {_fmt_time(start or 0)}-{end_label})"
-        return _send_and_cleanup(path, name + ext, workdir)
-    except audio_service.InvalidInput as exc:
-        shutil.rmtree(workdir, ignore_errors=True)
-        return jsonify(error=str(exc)), 400
-    except audio_service.AudioError as exc:
-        shutil.rmtree(workdir, ignore_errors=True)
-        return jsonify(error=str(exc)), 502
-    except Exception:
-        shutil.rmtree(workdir, ignore_errors=True)
-        app.logger.exception("Erro inesperado ao baixar áudio")
-        return jsonify(error="Erro inesperado ao baixar o áudio (veja o terminal)."), 500
-
-
-# --- Playlists ---------------------------------------------------------------
+    except media_service.InvalidInput as exc:
+        return _invalid(exc)
+    return jsonify(job.to_dict())
 
 
 @app.post("/api/playlist")
@@ -120,7 +84,7 @@ def playlist():
         return jsonify(error="Não encontrei uma playlist nesse link (ele precisa ter “list=”)."), 400
     try:
         return jsonify(playlist_service.list_playlist(playlist_id))
-    except audio_service.AudioError as exc:
+    except media_service.MediaError as exc:
         return jsonify(error=str(exc)), 502
 
 
@@ -128,23 +92,27 @@ def playlist():
 def playlist_download():
     data = request.get_json(silent=True) or {}
     try:
-        job = playlist_service.start_job(
-            data.get("items") or [], data.get("format") or "mp3", data.get("folder_name") or "playlist"
+        job = jobs.start_job(
+            data.get("items") or [],
+            fmt=data.get("format") or "mp3",
+            quality=str(data.get("quality") or "1080"),
+            folder_name=data.get("folder_name") or "playlist",
+            skip_existing=True,
         )
-    except audio_service.InvalidInput as exc:
-        return jsonify(error=str(exc)), 400
+    except media_service.InvalidInput as exc:
+        return _invalid(exc)
     return jsonify(job.to_dict())
 
 
 @app.get("/api/jobs/<job_id>")
 def job_status(job_id):
-    job = playlist_service.JOBS.get(job_id)
+    job = jobs.JOBS.get(job_id)
     return jsonify(job.to_dict()) if job else (jsonify(error="Download não encontrado."), 404)
 
 
 @app.post("/api/jobs/<job_id>/cancel")
 def job_cancel(job_id):
-    job = playlist_service.JOBS.get(job_id)
+    job = jobs.JOBS.get(job_id)
     if not job:
         return jsonify(error="Download não encontrado."), 404
     job.cancelled = True
@@ -153,11 +121,35 @@ def job_cancel(job_id):
 
 @app.post("/api/jobs/<job_id>/open-folder")
 def job_open_folder(job_id):
-    job = playlist_service.JOBS.get(job_id)
+    job = jobs.JOBS.get(job_id)
     if not job:
         return jsonify(error="Download não encontrado."), 404
     try:
-        playlist_service.open_folder(job.folder)
+        jobs.open_folder(job.folder)
+    except Exception as exc:
+        return jsonify(error=f"Não consegui abrir a pasta: {exc}"), 500
+    return jsonify(ok=True)
+
+
+@app.post("/api/save-text")
+def save_text():
+    """Salva um texto (ex.: a transcrição) em Downloads/YouTube."""
+    data = request.get_json(silent=True) or {}
+    text = data.get("text")
+    if not isinstance(text, str) or not text:
+        return jsonify(error="Nada para salvar."), 400
+    name = jobs.safe_name(os.path.splitext(data.get("filename") or "")[0], "transcricao") + ".txt"
+    folder = jobs.default_download_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    path = jobs.unique_path(folder / name)
+    path.write_text(text, encoding="utf-8")
+    return jsonify(path=str(path))
+
+
+@app.post("/api/open-downloads")
+def open_downloads():
+    try:
+        jobs.open_folder(jobs.default_download_dir())
     except Exception as exc:
         return jsonify(error=f"Não consegui abrir a pasta: {exc}"), 500
     return jsonify(ok=True)

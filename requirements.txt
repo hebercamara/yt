@@ -1,7 +1,7 @@
 # Para rodar localmente (python app.py). As dependências da API ficam em functions/.
 -r functions/requirements.txt
 
-# Download de áudio (só local). O ffmpeg e o deno vêm como pacotes Python,
+# Download de áudio e vídeo (só local). O ffmpeg e o deno vêm como pacotes Python,
 # então não é preciso instalar nada à parte.
 yt-dlp[default]
 imageio-ffmpeg

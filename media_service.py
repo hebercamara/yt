@@ -1,4 +1,4 @@
-"""Download do áudio de vídeos do YouTube (inteiro ou só um trecho), via yt-dlp.
+"""Download de áudio ou vídeo do YouTube (inteiro ou só um trecho), via yt-dlp.
 
 Só para uso local: o ffmpeg vem do pacote `imageio-ffmpeg` e o runtime de
 JavaScript que o yt-dlp usa para o YouTube vem do pacote `deno`, então nada
@@ -11,23 +11,37 @@ import re
 import yt_dlp
 from yt_dlp.utils import download_range_func
 
-FORMATS = {
-    # formato: (codec para o ffmpeg, qualidade)
+# Áudio: formato -> (codec para o ffmpeg, qualidade em kbps)
+AUDIO_FORMATS = {
     "mp3": ("mp3", "192"),
     "m4a": ("m4a", "192"),
     "wav": ("wav", None),
 }
+VIDEO_FORMATS = {"mp4"}
+FORMATS = set(AUDIO_FORMATS) | VIDEO_FORMATS
+
+# Vídeo: qualidade -> ordenação de formatos do yt-dlp.
+# Os números preferem H.264 + AAC (abre em qualquer editor/celular); o YouTube
+# só oferece H.264 até 1080p. "max" pega a maior resolução (até 4K/8K), que
+# costuma vir em VP9 ou AV1.
+VIDEO_QUALITIES = {
+    "1080": ["res:1080", "+codec:avc:m4a"],
+    "720": ["res:720", "+codec:avc:m4a"],
+    "480": ["res:480", "+codec:avc:m4a"],
+    "360": ["res:360", "+codec:avc:m4a"],
+    "max": ["res", "fps", "+codec:avc:m4a"],
+}
 
 
-class AudioError(Exception):
+class MediaError(Exception):
     """Erro com mensagem que pode ser mostrada para o usuário."""
 
 
-class InvalidInput(AudioError):
+class InvalidInput(MediaError):
     """Parâmetros inválidos (formato, tempos)."""
 
 
-class Cancelled(AudioError):
+class Cancelled(MediaError):
     """O download foi cancelado pelo usuário."""
 
 
@@ -64,7 +78,7 @@ def _js_runtimes() -> dict | None:
         return None  # o yt-dlp procura deno/node no PATH
 
 
-def download_audio(
+def download_media(
     url: str,
     workdir: str,
     fmt: str = "mp3",
@@ -72,8 +86,10 @@ def download_audio(
     end=None,
     on_progress=None,
     is_cancelled=None,
+    quality: str = "1080",
 ) -> str:
-    """Baixa o áudio de `url` para `workdir` e devolve o caminho do arquivo final.
+    """Baixa áudio (mp3/m4a/wav) ou vídeo (mp4) de `url` para `workdir` e
+    devolve o caminho do arquivo final. `quality` só vale para vídeo.
 
     on_progress(fração 0..1) é chamado durante o download, se informado.
     is_cancelled() é consultado durante o download; se devolver True, aborta.
@@ -84,20 +100,32 @@ def download_audio(
     if start_s is not None and end_s is not None and end_s <= start_s:
         raise InvalidInput("O fim do trecho precisa ser depois do início.")
 
-    codec, quality = FORMATS[fmt]
-    postprocessor = {"key": "FFmpegExtractAudio", "preferredcodec": codec}
-    if quality:
-        postprocessor["preferredquality"] = quality
-
     opts = {
-        "format": "bestaudio/best",
         "outtmpl": os.path.join(workdir, "%(title).100B [%(id)s].%(ext)s"),
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
-        "postprocessors": [postprocessor],
     }
+    if fmt in AUDIO_FORMATS:
+        ext, kbps = AUDIO_FORMATS[fmt]
+        postprocessor = {"key": "FFmpegExtractAudio", "preferredcodec": ext}
+        if kbps:
+            postprocessor["preferredquality"] = kbps
+        opts.update(format="bestaudio/best", postprocessors=[postprocessor])
+    else:
+        if quality not in VIDEO_QUALITIES:
+            raise InvalidInput(f"Qualidade não suportada: {quality}.")
+        ext = "mp4"
+        opts.update(
+            format="bv*+ba/b",
+            format_sort=VIDEO_QUALITIES[quality],
+            merge_output_format="mp4",
+            # Garante .mp4 mesmo se o YouTube só tiver o arquivo em outro contêiner.
+            postprocessors=[{"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}],
+            # Corte preciso: reencoda só perto dos pontos de corte.
+            force_keyframes_at_cuts=True,
+        )
     if ffmpeg := _ffmpeg_path():
         opts["ffmpeg_location"] = ffmpeg
     if runtimes := _js_runtimes():
@@ -125,9 +153,9 @@ def download_audio(
             raise Cancelled("Cancelado.") from exc
         message = re.sub(r"^ERROR:\s*", "", str(exc))
         message = re.sub(r"\x1b\[[0-9;]*m", "", message)  # tira cores do terminal
-        raise AudioError(f"Falha ao baixar o áudio: {message}") from exc
+        raise MediaError(f"Falha no download: {message}") from exc
 
-    files = [f for f in os.listdir(workdir) if f.endswith("." + codec)]
+    files = [f for f in os.listdir(workdir) if f.endswith("." + ext)]
     if not files:
-        raise AudioError("O download terminou, mas o arquivo de áudio não foi gerado.")
+        raise MediaError("O download terminou, mas o arquivo final não foi gerado.")
     return os.path.join(workdir, files[0])
