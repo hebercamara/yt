@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transcrição do YouTube</title>
+  <style>
+    :root {
+      --bg: #f6f6f4;
+      --card: #ffffff;
+      --text: #1d1d1b;
+      --muted: #6b6b66;
+      --border: #e2e2dc;
+      --accent: #c4302b;
+      --accent-hover: #a82722;
+      --error-bg: #fdecea;
+      --error-text: #8a1c16;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #151514;
+        --card: #1f1f1d;
+        --text: #ececea;
+        --muted: #9d9d97;
+        --border: #34342f;
+        --error-bg: #3a1a18;
+        --error-text: #f3b4af;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    main { max-width: 820px; margin: 0 auto; padding: 48px 20px; }
+    h1 { font-size: 1.6rem; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 28px; }
+
+    form { display: flex; gap: 8px; flex-wrap: wrap; }
+    input[type="text"], select {
+      font: inherit;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      color: var(--text);
+    }
+    input[type="text"] { flex: 1 1 360px; min-width: 0; }
+    button {
+      font: inherit;
+      padding: 10px 18px;
+      border: 0;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { background: var(--accent-hover); }
+    button:disabled { opacity: .6; cursor: progress; }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 500;
+    }
+    button.secondary:hover { background: var(--border); }
+
+    .error {
+      margin-top: 20px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: var(--error-bg);
+      color: var(--error-text);
+    }
+    .result {
+      margin-top: 28px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .meta { color: var(--muted); font-size: .9rem; flex: 1 0 100%; }
+    .meta a { color: inherit; }
+    label.toggle { font-size: .9rem; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+    .toolbar button, .toolbar select { padding: 6px 12px; font-size: .9rem; }
+
+    .text {
+      padding: 16px 20px;
+      max-height: 60vh;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .line { display: flex; gap: 12px; padding: 2px 0; }
+    .ts {
+      flex: none;
+      width: 4.5em;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+      text-decoration: none;
+      font-size: .9rem;
+      padding-top: 1px;
+    }
+    .ts:hover { text-decoration: underline; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Transcrição do YouTube</h1>
+  <p class="sub">Cole o link (ou o ID) de um vídeo para extrair a transcrição.</p>
+
+  <form id="form">
+    <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required autofocus>
+    <button id="submit" type="submit">Extrair</button>
+  </form>
+
+  <div id="error" class="error" hidden></div>
+
+  <section id="result" class="result" hidden>
+    <div class="toolbar">
+      <span id="meta" class="meta"></span>
+      <select id="lang" title="Idioma da transcrição"></select>
+      <label class="toggle"><input id="showTs" type="checkbox" checked> Tempos</label>
+      <button id="copy" class="secondary" type="button">Copiar</button>
+      <button id="download" class="secondary" type="button">Baixar .txt</button>
+    </div>
+    <div id="text" class="text"></div>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let current = null; // última resposta da API
+
+  function fmtTime(sec) {
+    sec = Math.floor(sec);
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = String(sec % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+  }
+
+  function plainText(withTimestamps) {
+    return current.segments
+      .map((s) => (withTimestamps ? `[${fmtTime(s.start)}] ` : "") + s.text)
+      .join("\n");
+  }
+
+  function render() {
+    const showTs = $("showTs").checked;
+    const box = $("text");
+    box.replaceChildren();
+
+    if (showTs) {
+      for (const seg of current.segments) {
+        const line = document.createElement("div");
+        line.className = "line";
+        const a = document.createElement("a");
+        a.className = "ts";
+        a.href = `https://www.youtube.com/watch?v=${current.video_id}&t=${Math.floor(seg.start)}s`;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = fmtTime(seg.start);
+        const span = document.createElement("span");
+        span.textContent = seg.text;
+        line.append(a, span);
+        box.append(line);
+      }
+    } else {
+      // Sem tempos: junta tudo num texto corrido
+      box.textContent = current.segments.map((s) => s.text).join(" ").replace(/\s+/g, " ");
+    }
+  }
+
+  function renderMeta() {
+    const kind = current.is_generated ? "gerada automaticamente" : "manual";
+    const link = document.createElement("a");
+    link.href = `https://www.youtube.com/watch?v=${current.video_id}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = current.video_id;
+    $("meta").replaceChildren(link, ` · ${current.segments.length} trechos · ${kind}`);
+
+    const sel = $("lang");
+    sel.replaceChildren();
+    for (const t of current.available) {
+      const opt = document.createElement("option");
+      opt.value = t.code;
+      opt.textContent = t.name;
+      if (t.code === current.language_code && t.generated === current.is_generated) opt.selected = true;
+      sel.append(opt);
+    }
+  }
+
+  async function load(lang) {
+    const url = $("url").value.trim();
+    if (!url) return;
+
+    $("submit").disabled = true;
+    $("submit").textContent = "Extraindo…";
+    $("error").hidden = true;
+
+    try {
+      const res = await fetch("/api/transcript", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, lang }),
+      });
+      const data = await res.json().catch(() => ({ error: `Erro no servidor (${res.status}).` }));
+      if (!res.ok) throw new Error(data.error || "Erro desconhecido.");
+      current = data;
+      renderMeta();
+      render();
+      $("result").hidden = false;
+    } catch (err) {
+      $("error").textContent = err.message;
+      $("error").hidden = false;
+      if (!lang) $("result").hidden = true;
+    } finally {
+      $("submit").disabled = false;
+      $("submit").textContent = "Extrair";
+    }
+  }
+
+  $("form").addEventListener("submit", (e) => { e.preventDefault(); load(); });
+  $("lang").addEventListener("change", (e) => load(e.target.value));
+  $("showTs").addEventListener("change", render);
+
+  $("copy").addEventListener("click", async () => {
+    await navigator.clipboard.writeText(plainText($("showTs").checked));
+    $("copy").textContent = "Copiado!";
+    setTimeout(() => ($("copy").textContent = "Copiar"), 1500);
+  });
+
+  $("download").addEventListener("click", () => {
+    const blob = new Blob([plainText($("showTs").checked)], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `transcricao-${current.video_id}-${current.language_code}.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+</script>
+</body>
+</html>
