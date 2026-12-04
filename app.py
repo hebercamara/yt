@@ -22,6 +22,8 @@ if os.path.exists(env_file):
                 key, value = line.split("=", 1)
                 os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
+from urllib.parse import urlparse  # noqa: E402
+
 from flask import jsonify, request, send_from_directory  # noqa: E402
 
 import jobs  # noqa: E402
@@ -32,6 +34,21 @@ from main import app  # noqa: E402
 from version import VERSION  # noqa: E402
 
 PUBLIC = os.path.join(ROOT, "public")
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@app.before_request
+def only_this_computer():
+    """O servidor só atende o próprio computador. Recusa outro Host (protege
+    contra "DNS rebinding") e chamadas vindas de outros sites (Origin)."""
+    host = urlparse(f"http://{request.host}").hostname
+    if host not in LOCAL_HOSTS:
+        return jsonify(error="Acesso permitido só a partir deste computador."), 403
+    origin = request.headers.get("Origin")
+    if origin and urlparse(origin).hostname not in LOCAL_HOSTS:
+        return jsonify(error="Requisição de outro site recusada."), 403
+    return None
 
 
 @app.get("/")
@@ -188,4 +205,5 @@ def update_status():
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=int(os.environ.get("PORT", 5000)))
+    # Só escuta em 127.0.0.1 (não fica visível na rede). Debug só se pedido.
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", 5000)), debug=os.environ.get("FLASK_DEBUG") == "1")
