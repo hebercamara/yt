@@ -59,17 +59,44 @@ jobs:
           Get-Content selftest.json
           if ($p.ExitCode -ne 0) { throw "Autoteste falhou (código $($p.ExitCode))" }
 
-      - name: Teste da janela (abre e continua aberta)
-        run: |
-          $p = Start-Process dist\YT\YT.exe -PassThru
-          Start-Sleep -Seconds 15
-          $alive = -not $p.HasExited
-          $log = Join-Path $env:LOCALAPPDATA "YT\app.log"
-          if (Test-Path $log) { Get-Content $log -Tail 40 }
-          if ($alive) { Stop-Process -Id $p.Id -Force } else { throw "O app fechou sozinho (código $($p.ExitCode))" }
-
       - name: Compactar
         run: Compress-Archive -Path dist\YT -DestinationPath YT-windows.zip
+
+      - name: Teste da janela como o usuário (zip baixado pelo navegador)
+        run: |
+          # Descompacta e marca os arquivos como "baixados da internet", como o
+          # Windows faz quando o zip vem do navegador e é aberto pelo Explorer.
+          Expand-Archive YT-windows.zip -DestinationPath motw-test
+          $files = Get-ChildItem motw-test -Recurse -Include *.dll, *.exe, *.pyd
+          foreach ($f in $files) { Set-Content -Path $f.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+          Write-Host "Arquivos marcados: $($files.Count)"
+          $log = Join-Path $env:LOCALAPPDATA "YT\app.log"
+
+          function Test-App([string]$label) {
+            if (Test-Path $log) { Remove-Item $log }
+            $p = Start-Process motw-test\YT\YT.exe -PassThru
+            Start-Sleep -Seconds 20
+            $alive = -not $p.HasExited
+            if ($alive) { Stop-Process -Id $p.Id -Force }
+            Get-Process | Where-Object { $_.Path -like "*motw-test*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+            $text = if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+            Write-Host "===== $label (aberto após 20 s: $alive) ====="
+            Write-Host $text
+            return @{ Alive = $alive; Log = $text }
+          }
+
+          # 1) Sem a correção: confirma que a marca quebra a janela nativa (informativo).
+          $env:YT_SKIP_UNBLOCK = "1"
+          $r1 = Test-App "sem desbloqueio"
+          Remove-Item Env:YT_SKIP_UNBLOCK
+          if ($r1.Log -match "Modo: navegador") { Write-Host "Confirmado: sem o desbloqueio a janela nativa falha (cai para o navegador)." }
+
+          # 2) Com a correção: a janela nativa tem que abrir.
+          $r2 = Test-App "com desbloqueio"
+          if (-not $r2.Alive) { throw "O app fechou sozinho." }
+          if ($r2.Log -match "Modo: navegador") { throw "A janela nativa não abriu mesmo com o desbloqueio." }
+          if ($r2.Log -notmatch "Abrindo janela nativa") { throw "O app não chegou a abrir a janela." }
+          $global:LASTEXITCODE = 0
 
       - uses: actions/upload-artifact@v4
         with:

@@ -61,6 +61,18 @@ def favicon():
     return send_from_directory(PUBLIC, "favicon.png")
 
 
+LAST_HEARTBEAT = None  # usado pelo app quando roda no navegador (plano B)
+
+
+@app.post("/api/heartbeat")
+def heartbeat():
+    global LAST_HEARTBEAT
+    import time
+
+    LAST_HEARTBEAT = time.time()
+    return jsonify(ok=True)
+
+
 @app.get("/api/app-info")
 def app_info():
     import yt_dlp.version

@@ -953,6 +953,9 @@
     $("appVersion").textContent = `Versão ${appInfo.version} · yt-dlp ${appInfo.yt_dlp}`;
     $("foot").hidden = false;
     if (appInfo.frozen) checkUpdate(true);
+    // Avisa o app que a página continua aberta (usado quando ele roda no navegador).
+    setInterval(() => fetch("/api/heartbeat", { method: "POST" }).catch(() => {}), 10000);
+    fetch("/api/heartbeat", { method: "POST" }).catch(() => {});
   }
 
   async function checkUpdate(silent = false) {

@@ -40,27 +40,84 @@ def start_server():
     return srv
 
 
+def unblock_files() -> int:
+    """Remove a marca "baixado da internet" (Mark of the Web) das DLLs e EXEs do app.
+
+    Quando o .zip é baixado pelo navegador e descompactado pelo Explorer, todos
+    os arquivos herdam essa marca, e o .NET se recusa a carregar a DLL que a
+    janela usa (erro "Failed to resolve Python.Runtime.Loader.Initialize").
+    É o mesmo que marcar "Desbloquear" nas propriedades do arquivo.
+    """
+    if not (getattr(sys, "frozen", False) and os.name == "nt") or os.environ.get("YT_SKIP_UNBLOCK"):
+        return 0
+    removed = 0
+    files = [Path(sys.executable)]
+    for pattern in ("*.dll", "*.exe", "*.pyd"):
+        files += Path(sys._MEIPASS).rglob(pattern)
+    for f in files:
+        try:
+            os.remove(f"{f}:Zone.Identifier")
+            removed += 1
+        except OSError:
+            pass  # sem a marca (o normal) ou sem permissão
+    return removed
+
+
 def run_gui():
-    import webview
+    removed = unblock_files()
+    if removed:
+        print(f"[YT] Marca de download removida de {removed} arquivos.", flush=True)
 
     srv = start_server()
     url = f"http://127.0.0.1:{srv.server_port}/"
-    webview.settings["ALLOW_DOWNLOADS"] = True
-    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
-    window = webview.create_window(
-        f"YT — {server.VERSION}", url, width=1100, height=860, min_size=(720, 560)
-    )
+    try:
+        import webview
 
-    def quit_app():
-        # Chamado pelo atualizador depois de agendar a troca dos arquivos.
-        try:
-            window.destroy()
-        finally:
-            threading.Timer(1.0, lambda: os._exit(0)).start()
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+        window = webview.create_window(
+            f"YT — {server.VERSION}", url, width=1100, height=860, min_size=(720, 560)
+        )
 
-    updater.quit_app = quit_app
-    webview.start()
+        def quit_app():
+            # Chamado pelo atualizador depois de agendar a troca dos arquivos.
+            try:
+                window.destroy()
+            finally:
+                threading.Timer(1.0, lambda: os._exit(0)).start()
+
+        updater.quit_app = quit_app
+        print("[YT] Abrindo janela nativa…", flush=True)
+        webview.start()
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+
+        traceback.print_exc()
+        run_in_browser(url, f"{type(exc).__name__}: {exc}")
     os._exit(0)
+
+
+def run_in_browser(url: str, reason: str):
+    """Plano B: se a janela nativa não abrir, usa o navegador padrão.
+
+    O processo continua rodando enquanto a página estiver aberta (ela avisa o
+    servidor a cada 10 s) ou enquanto houver download em andamento.
+    """
+    import webbrowser
+
+    import jobs
+
+    print(f"[YT] Modo: navegador em {url} (janela nativa indisponível: {reason})", flush=True)
+    updater.quit_app = lambda: threading.Timer(1.0, lambda: os._exit(0)).start()
+    started = time.time()
+    webbrowser.open(url)
+    while True:
+        time.sleep(5)
+        busy = any(not j.finished for j in jobs.JOBS.values())
+        last = server.LAST_HEARTBEAT or started + 60  # 2 min para o navegador abrir
+        if not busy and time.time() - last > 60:
+            print("[YT] Página fechada; encerrando.", flush=True)
+            return
 
 
 def selftest(out_path: str) -> int:
