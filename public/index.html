@@ -144,13 +144,46 @@
       padding-top: 1px;
     }
     .ts:hover { text-decoration: underline; }
+    .line { align-items: baseline; border-radius: 6px; padding: 2px 6px; margin: 0 -6px; }
+    .line span { flex: 1; }
+    .line.in-range { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    .marks { flex: none; display: flex; gap: 4px; opacity: 0; transition: opacity .1s; }
+    .line:hover .marks, .marks:focus-within { opacity: 1; }
+    .marks button {
+      padding: 1px 8px;
+      font-size: .75rem;
+      font-weight: 500;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+    }
+    .marks button:hover { background: var(--border); color: var(--text); }
+
+    .panel {
+      margin-top: 20px;
+      padding: 16px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+    .panel h3 { margin: 0 0 12px; font-size: 1rem; }
+    .audio-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+    .audio-row label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
+    .audio-row input { width: 8em; padding: 7px 10px; font-variant-numeric: tabular-nums; }
+    .audio-row select { padding: 7px 10px; }
+    .audio-row button { padding: 8px 14px; font-size: .95rem; }
+    .hint { margin: 10px 0 0; font-size: .85rem; color: var(--muted); }
+    .status { margin: 8px 0 0; font-size: .9rem; }
+    .status.err { color: var(--error-text); }
+
     [hidden] { display: none !important; }
   </style>
 </head>
 <body>
 <main>
   <h1>Vídeo do YouTube</h1>
-  <p class="sub">Cole o link (ou o ID) de um vídeo para ver as informações e extrair a transcrição.</p>
+  <p class="sub">Cole o link (ou o ID) de um vídeo para ver as informações, extrair a transcrição e baixar o áudio.</p>
 
   <form id="form">
     <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" required autofocus>
@@ -172,6 +205,25 @@
     </div>
   </section>
 
+  <section id="audio" class="panel" hidden>
+    <h3>Baixar áudio</h3>
+    <div class="audio-row">
+      <label>Formato
+        <select id="aFmt">
+          <option value="mp3">MP3</option>
+          <option value="m4a">M4A</option>
+          <option value="wav">WAV (sem compressão)</option>
+        </select>
+      </label>
+      <label>Início <input id="aStart" type="text" placeholder="0:00" autocomplete="off"></label>
+      <label>Fim <input id="aEnd" type="text" placeholder="fim do vídeo" autocomplete="off"></label>
+      <button id="aGo" type="button">Baixar áudio</button>
+      <button id="aClear" type="button" class="secondary">Limpar trecho</button>
+    </div>
+    <p id="aHint" class="hint"></p>
+    <p id="aStatus" class="status" hidden></p>
+  </section>
+
   <section id="result" class="result" hidden>
     <div class="toolbar">
       <span id="meta" class="meta"></span>
@@ -186,7 +238,8 @@
 
 <script>
   const $ = (id) => document.getElementById(id);
-  let current = null; // última resposta da API
+  let current = null; // última resposta da API de transcrição
+  let videoId = null; // vídeo carregado (para o download de áudio)
 
   function fmtTime(sec) {
     sec = Math.floor(sec);
@@ -219,12 +272,127 @@
         a.textContent = fmtTime(seg.start);
         const span = document.createElement("span");
         span.textContent = seg.text;
-        line.append(a, span);
+        const marks = document.createElement("div");
+        marks.className = "marks";
+        marks.append(
+          markButton("início", "Marcar como início do corte", () => setRange(seg.start, null)),
+          markButton("fim", "Marcar como fim do corte", () => setRange(null, seg.start + seg.duration)),
+        );
+        line.dataset.start = seg.start;
+        line.dataset.end = seg.start + seg.duration;
+        line.append(a, span, marks);
         box.append(line);
       }
     } else {
       // Sem tempos: junta tudo num texto corrido
       box.textContent = current.segments.map((s) => s.text).join(" ").replace(/\s+/g, " ");
+    }
+    updateRange();
+  }
+
+  // ---------- Áudio / cortes ----------
+
+  function markButton(label, title, onClick) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function parseTime(text) {
+    text = (text || "").trim().replace(",", ".");
+    if (!text) return null;
+    if (!/^\d+(\.\d+)?$|^(\d+:)?\d{1,2}:\d{1,2}(\.\d+)?$/.test(text)) return NaN;
+    return text.split(":").reduce((acc, part) => acc * 60 + parseFloat(part), 0);
+  }
+
+  // Como fmtTime, mas mantém os décimos de segundo (para cortes precisos).
+  function fmtPrecise(sec) {
+    const tenths = Math.round(sec * 10) % 10;
+    return fmtTime(sec) + (tenths ? `.${tenths}` : "");
+  }
+
+  function setRange(start, end) {
+    if (start != null) $("aStart").value = fmtPrecise(start);
+    if (end != null) $("aEnd").value = fmtPrecise(end);
+    updateRange();
+  }
+
+  function updateRange() {
+    const start = parseTime($("aStart").value);
+    const end = parseTime($("aEnd").value);
+    let hint;
+    if (Number.isNaN(start) || Number.isNaN(end)) {
+      hint = "Tempo inválido. Use, por exemplo, 1:23 ou 1:02:03.";
+    } else if (start == null && end == null) {
+      hint = "Deixe início e fim vazios para baixar o áudio inteiro. Para um corte, preencha os tempos ou use os botões “início” e “fim” que aparecem ao passar o mouse na transcrição.";
+    } else if (end != null && end <= (start || 0)) {
+      hint = "O fim precisa ser depois do início.";
+    } else {
+      hint = end != null
+        ? `Corte de ${fmtTime(start || 0)} até ${fmtTime(end)} (${fmtTime(end - (start || 0))} de duração).`
+        : `Corte de ${fmtTime(start)} até o fim do vídeo.`;
+    }
+    $("aHint").textContent = hint;
+
+    // Destaca na transcrição as linhas dentro do trecho.
+    const s = Number.isFinite(start) ? start : 0;
+    const e = Number.isFinite(end) ? end : Infinity;
+    const active = (start != null || end != null) && !Number.isNaN(start) && !Number.isNaN(end);
+    for (const line of document.querySelectorAll("#text .line")) {
+      const inRange = active && +line.dataset.start < e && +line.dataset.end > s;
+      line.classList.toggle("in-range", inRange);
+    }
+  }
+
+  function filenameFrom(res, fallback) {
+    const cd = res.headers.get("Content-Disposition") || "";
+    const star = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (star) return decodeURIComponent(star[1]);
+    const plain = cd.match(/filename="?([^";]+)"?/i);
+    return plain ? plain[1] : fallback;
+  }
+
+  function audioStatus(text, isError = false) {
+    $("aStatus").textContent = text;
+    $("aStatus").classList.toggle("err", isError);
+    $("aStatus").hidden = !text;
+  }
+
+  async function downloadAudio() {
+    const fmt = $("aFmt").value;
+    const btn = $("aGo");
+    btn.disabled = true;
+    btn.textContent = "Baixando…";
+    audioStatus("Baixando e convertendo o áudio… em vídeos longos isso pode levar alguns minutos.");
+    try {
+      const res = await fetch("/api/audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: videoId, format: fmt, start: $("aStart").value, end: $("aEnd").value }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || (res.status === 404
+          ? "O download de áudio só funciona rodando localmente (python app.py)."
+          : `Erro no servidor (${res.status}).`));
+      }
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = filenameFrom(res, `audio-${videoId}.${fmt}`);
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      audioStatus(`Pronto: ${a.download} (${(blob.size / 1048576).toFixed(1)} MB).`);
+    } catch (err) {
+      audioStatus(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Baixar áudio";
     }
   }
 
@@ -319,12 +487,21 @@
     showErrors([]);
     $("info").hidden = true;
     $("result").hidden = true;
+    $("audio").hidden = true;
+    audioStatus("");
 
     const [info, tr] = await Promise.allSettled([
       postJSON("/api/video", { url }),
       loadTranscript(url),
     ]);
     if (info.status === "fulfilled") renderInfo(info.value);
+    const loadedId = info.value?.video_id || (tr.status === "fulfilled" ? current.video_id : null);
+    if (loadedId) {
+      if (loadedId !== videoId) { $("aStart").value = ""; $("aEnd").value = ""; }
+      videoId = loadedId;
+      $("audio").hidden = false;
+      updateRange();
+    }
 
     const errors = [];
     if (info.status === "rejected") errors.push(`Informações: ${info.reason.message}`);
@@ -353,6 +530,10 @@
     }
   });
   $("showTs").addEventListener("change", render);
+  $("aStart").addEventListener("input", updateRange);
+  $("aEnd").addEventListener("input", updateRange);
+  $("aGo").addEventListener("click", downloadAudio);
+  $("aClear").addEventListener("click", () => { $("aStart").value = ""; $("aEnd").value = ""; updateRange(); });
 
   $("copy").addEventListener("click", async () => {
     await navigator.clipboard.writeText(plainText($("showTs").checked));

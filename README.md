@@ -4,6 +4,7 @@ Ferramentas para extrair informações do YouTube. Por enquanto, uma página sim
 
 - **Informações**: título, canal, descrição, visualizações, duração, data de publicação (e curtidas, se usar a API oficial).
 - **Transcrição** (legendas), com ou sem tempos, para copiar ou baixar em `.txt`.
+- **Áudio** em MP3, M4A ou WAV: o vídeo inteiro ou só um trecho, para fazer cortes (só rodando localmente).
 
 ## Estrutura
 
@@ -11,7 +12,8 @@ Ferramentas para extrair informações do YouTube. Por enquanto, uma página sim
 public/index.html      a página (estática)
 functions/main.py      API HTTP (Flask) — vira a Cloud Function "api" no Firebase
 functions/yt_service.py  lógica de acesso ao YouTube
-app.py                 servidor local (serve public/ + a API)
+app.py                 servidor local (serve public/ + a API + download de áudio)
+audio_service.py       download de áudio com yt-dlp (só local)
 firebase.json          configuração do Firebase Hosting + Functions
 ```
 
@@ -27,6 +29,27 @@ python app.py
 ```
 
 Abra http://localhost:5000.
+
+Depois de atualizar o código (`git pull`), rode `pip install -r requirements.txt` de novo, porque pode haver dependências novas.
+
+## Áudio e cortes
+
+Depois de buscar um vídeo, aparece o painel **Baixar áudio**:
+
+- Deixe **início** e **fim** vazios para baixar o áudio inteiro.
+- Para um corte, digite os tempos (`1:23`, `1:02:03`, `83` ou `1:23.5`) ou passe o mouse sobre uma linha da transcrição e clique em **início** / **fim**. As linhas do trecho ficam destacadas.
+- Só o trecho escolhido é baixado (não o vídeo inteiro), então mesmo cortes de vídeos longos saem rápido.
+- **WAV** é sem compressão (arquivo grande, bom para editar); **MP3**/**M4A** a 192 kbps.
+
+Usa o [yt-dlp](https://github.com/yt-dlp/yt-dlp). O ffmpeg e o Deno (que o yt-dlp usa para o YouTube) vêm como pacotes Python, então não é preciso instalar nada à parte.
+
+**Se o download parar de funcionar**, quase sempre é porque o YouTube mudou algo e o yt-dlp precisa ser atualizado:
+
+```bash
+pip install -U "yt-dlp[default]"
+```
+
+Lembre de só publicar cortes de conteúdo que vocês têm direito de usar (próprio, licenciado ou com autorização do criador).
 
 ## Configuração (opcional)
 
