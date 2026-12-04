@@ -17,8 +17,9 @@ import yt_service
 app = Flask(__name__)
 
 BLOCKED_MSG = (
-    "O YouTube bloqueou a requisição a partir deste servidor/IP. "
-    "Rode localmente ou configure um proxy (veja o README)."
+    "O YouTube bloqueou temporariamente as requisições desta rede (pediu para "
+    "confirmar que não é um robô). Espere alguns minutos e tente de novo. "
+    "Em servidores na nuvem isso é comum: lá é preciso um proxy (veja o README)."
 )
 
 
@@ -38,8 +39,10 @@ def video_info():
         return _bad_link()
     try:
         return jsonify(yt_service.get_video_info(video_id))
-    except yt_service.VideoNotFound:
-        return jsonify(error="Vídeo indisponível (privado, removido ou ID errado)."), 404
+    except yt_service.VideoNotFound as exc:
+        return jsonify(error=str(exc) or "Vídeo indisponível (privado, removido ou ID errado)."), 404
+    except yt_service.Blocked:
+        return jsonify(error=BLOCKED_MSG), 503
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else None
         if status == 429:

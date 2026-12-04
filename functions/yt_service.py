@@ -32,7 +32,11 @@ COOKIES = {"SOCS": "CAI"}
 
 
 class VideoNotFound(Exception):
-    pass
+    """Vídeo privado, removido, com restrição ou ID errado (mensagem opcional)."""
+
+
+class Blocked(Exception):
+    """O YouTube pediu verificação de robô / bloqueou o IP."""
 
 
 # --- Configuração (variáveis de ambiente, todas opcionais) -------------------
@@ -140,9 +144,15 @@ def _info_from_watch_page(video_id: str) -> dict:
     player = parse_player_response(res.text)
     details = (player or {}).get("videoDetails")
     if not details:
-        status = (player or {}).get("playabilityStatus", {}).get("status")
-        if status in ("ERROR", "LOGIN_REQUIRED", "UNPLAYABLE"):
-            raise VideoNotFound(video_id)
+        playability = (player or {}).get("playabilityStatus", {})
+        status = playability.get("status")
+        reason = (playability.get("reason") or "").lower()
+        if "bot" in reason or "robô" in reason:
+            raise Blocked(reason)
+        if status == "LOGIN_REQUIRED":
+            raise VideoNotFound("Este vídeo exige login (restrição de idade ou vídeo privado).")
+        if status in ("ERROR", "UNPLAYABLE"):
+            raise VideoNotFound()
         raise RuntimeError("Não consegui ler as informações da página do vídeo.")
 
     micro = player.get("microformat", {}).get("playerMicroformatRenderer", {})

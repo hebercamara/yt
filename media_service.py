@@ -160,6 +160,14 @@ def download_media(
             raise Cancelled("Cancelado.") from exc
         message = re.sub(r"^ERROR:\s*", "", str(exc))
         message = re.sub(r"\x1b\[[0-9;]*m", "", message)  # tira cores do terminal
+        if "not a bot" in message:
+            raise MediaError(
+                "O YouTube bloqueou temporariamente os downloads desta rede (pediu para "
+                "confirmar que não é um robô). Espere alguns minutos e tente de novo; se "
+                "continuar, atualize o app."
+            ) from exc
+        if "confirm your age" in message:
+            raise MediaError("Este vídeo tem restrição de idade e exige login no YouTube.") from exc
         raise MediaError(f"Falha no download: {message}") from exc
 
     files = [f for f in os.listdir(workdir) if f.endswith("." + ext)]
